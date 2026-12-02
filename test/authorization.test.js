@@ -31,11 +31,17 @@ const OTHER_USER_ID = "66666666-6666-4666-8666-666666666666";
 // Stubbed pg pool: answers from a small in-memory picture of the database and records every query
 const fakeDatabase = {
   queries: [],
+  // One entry per connect() call: the statements that connection ran and whether it was given back to the pool
+  clients: [],
+  // Makes the next DELETE statements throw, to prove the transaction is rolled back
+  failDelete: false,
   roleByEmail: {},
   emailsByUserId: {},
   taskOwnerById: {},
   reset() {
     this.queries = [];
+    this.clients = [];
+    this.failDelete = false;
     this.roleByEmail = {[ADMIN_EMAIL]: 1, [USER_EMAIL]: 0, [OTHER_USER_EMAIL]: 0};
     this.emailsByUserId = {[ADMIN_ID]: [ADMIN_EMAIL], [USER_ID]: [USER_EMAIL], [OTHER_USER_ID]: [OTHER_USER_EMAIL]};
     this.taskOwnerById = {[OWN_TASK_ID]: USER_EMAIL, [OTHER_TASK_ID]: OTHER_USER_EMAIL};
@@ -48,15 +54,18 @@ const fakeDatabase = {
     if (/SELECT role FROM "user" WHERE id = \$1/.test(sql)) {
       return (this.emailsByUserId[params[0]] ?? []).map((email) => ({role: this.roleByEmail[email]}));
     }
-    if (/COUNT\(\*\) AS total FROM "user" WHERE role = \$1 AND id <> \$2/.test(sql)) {
-      const emailsToDelete = this.emailsByUserId[params[1]] ?? [];
-      const adminsLeft = Object.entries(this.roleByEmail).filter(
-        ([email, role]) => role === 1 && !emailsToDelete.includes(email),
-      );
-      return [{total: String(adminsLeft.length)}];
+    if (/SELECT \(id = \$1\) AS is_target, role FROM "user" WHERE id = \$1 OR role = \$2/.test(sql)) {
+      // Every email listed for the target id is a target row, so one id can match several rows. The other rows are the
+      // admins that are not targets, the same rows the real "id = $1 OR role = $2" condition would lock
+      const targetEmails = this.emailsByUserId[params[0]] ?? [];
+      const targetRows = targetEmails.map((email) => ({is_target: true, role: this.roleByEmail[email]}));
+      const otherAdminRows = Object.entries(this.roleByEmail)
+        .filter(([email, role]) => role === params[1] && !targetEmails.includes(email))
+        .map(([, role]) => ({is_target: false, role}));
+      return [...targetRows, ...otherAdminRows];
     }
-    if (/COUNT\(\*\)/.test(sql)) {
-      return [{total: String(Object.values(this.roleByEmail).filter((role) => role === 1).length)}];
+    if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) {
+      return [];
     }
     if (/SELECT id FROM task WHERE id = \$1 AND user_mail = \$2/.test(sql)) {
       return this.taskOwnerById[params[0]] === params[1] ? [{id: params[0]}] : [];
@@ -67,13 +76,21 @@ const fakeDatabase = {
     return [{id: USER_ID, name: "user", email: USER_EMAIL, role: 0}];
   },
   async connect() {
+    const connection = {statements: [], releaseCalls: []};
+    fakeDatabase.clients.push(connection);
     return {
       query: async (sql, params) => {
         fakeDatabase.queries.push({sql, params});
+        connection.statements.push({sql, params});
+        if (fakeDatabase.failDelete && /^DELETE FROM/.test(sql)) {
+          throw new Error("simulated delete failure");
+        }
         const rows = fakeDatabase.answer(sql, params);
         return {rows, rowCount: rows.length};
       },
-      release: () => {},
+      release: (connectionBroken) => {
+        connection.releaseCalls.push(connectionBroken);
+      },
     };
   },
 };
@@ -312,11 +329,55 @@ describe("DELETE /api/user", () => {
     assert.deepEqual(userDeletes(), []);
   });
 
-  it("deletes a normal user without counting admins", async () => {
+  // The statements one request sent on its connection, shortened so a test can compare their order at a glance
+  const statementKinds = (connection) =>
+    connection.statements.map(({sql}) => (/FOR UPDATE/.test(sql) ? "LOCKING SELECT" : sql.split(" WHERE")[0]));
+
+  it("deletes a normal user inside one transaction: lock the rows, delete, commit", async () => {
     const response = await deleteUser(USER_ID);
     assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), {code: 200, message: "Delete user success"});
     assert.deepEqual(userDeletes()[0].params, [USER_ID]);
-    assert.ok(!fakeDatabase.queries.some(({sql}) => /COUNT/.test(sql)));
+    assert.deepEqual(statementKinds(fakeDatabase.clients[0]), ["BEGIN", "LOCKING SELECT", 'DELETE FROM "user"', "COMMIT"]);
+    const [, lockingSelect] = fakeDatabase.clients[0].statements;
+    assert.deepEqual(lockingSelect.params, [USER_ID, 1]);
+    assert.match(lockingSelect.sql, /ORDER BY id FOR UPDATE/);
+  });
+
+  it("refuses the last admin without a DELETE and ends the transaction", async () => {
+    const response = await deleteUser(ADMIN_ID);
+    assert.equal(response.statusCode, 400);
+    assert.equal(userDeletes().length, 0);
+    assert.deepEqual(statementKinds(fakeDatabase.clients[0]), ["BEGIN", "LOCKING SELECT", "COMMIT"]);
+    assert.deepEqual(fakeDatabase.clients[0].releaseCalls, [false]);
+  });
+
+  it("refuses an unknown id without a DELETE and ends the transaction", async () => {
+    const response = await deleteUser("77777777-7777-4777-8777-777777777777");
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(response.json(), {code: 400, message: "User not found"});
+    assert.equal(userDeletes().length, 0);
+    assert.deepEqual(statementKinds(fakeDatabase.clients[0]), ["BEGIN", "LOCKING SELECT", "COMMIT"]);
+    assert.deepEqual(fakeDatabase.clients[0].releaseCalls, [false]);
+  });
+
+  it("answers 500, rolls back and releases the connection when the DELETE throws", async () => {
+    fakeDatabase.roleByEmail[OTHER_USER_EMAIL] = 1;
+    fakeDatabase.failDelete = true;
+    const response = await deleteUser(OTHER_USER_ID);
+    assert.equal(response.statusCode, 500);
+    assert.deepEqual(response.json(), {code: 500, message: "Internal Server Error"});
+    const [connection] = fakeDatabase.clients;
+    assert.deepEqual(statementKinds(connection), ["BEGIN", "LOCKING SELECT", 'DELETE FROM "user"', "ROLLBACK"]);
+    assert.ok(!connection.statements.some(({sql}) => sql === "COMMIT"));
+    assert.deepEqual(connection.releaseCalls, [false]);
+  });
+
+  it("sends every statement of one request through one connection", async () => {
+    await deleteUser(USER_ID);
+    assert.equal(fakeDatabase.clients.length, 1);
+    assert.equal(fakeDatabase.clients[0].statements.length, fakeDatabase.queries.length);
+    assert.deepEqual(fakeDatabase.clients[0].releaseCalls, [false]);
   });
 
   it("answers a normal user with 403 before any query", async () => {

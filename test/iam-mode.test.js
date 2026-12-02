@@ -192,6 +192,15 @@ const fakeDatabase = {
     if (/SELECT role FROM "user" WHERE id = \$1/.test(sql)) {
       return this.users.filter((user) => user.id === params[0]).map(({role}) => ({role}));
     }
+    // The locking read of DELETE /api/user: the target row and every admin row
+    if (/SELECT \(id = \$1\) AS is_target, role FROM "user" WHERE id = \$1 OR role = \$2/.test(sql)) {
+      return this.users
+        .filter((user) => user.id === params[0] || user.role === params[1])
+        .map((user) => ({is_target: user.id === params[0], role: user.role}));
+    }
+    if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) {
+      return [];
+    }
     if (/SELECT id FROM project WHERE name = \$1/.test(sql)) {
       return [];
     }
