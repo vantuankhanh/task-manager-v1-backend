@@ -24,7 +24,8 @@ CREATE TABLE public.User (
     Id uuid default uuid_generate_v4() NOT NULL,
     Email character varying(50) DEFAULT NULL::character varying,
     Name character varying(50) DEFAULT NULL::character varying,
-    Role smallint
+    Role smallint,
+    CONSTRAINT user_pkey PRIMARY KEY (Id)
 );
 
 

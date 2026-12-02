@@ -42,6 +42,7 @@ The sign-in this app did itself (`POST /api/login`, `GET /api/refresh-token`, `P
 | `Script-Migration-IAM-Sub.sql` | Adds `"user".iam_sub` and two unique indexes. Safe to run again |
 | `Script-Migration-IAM-Ended-Session.sql` | Adds the table of sessions VTK IAM reported as ended. Safe to run again |
 | `Script-Migration-Remove-Password.sql` | Drops `"user".password`. Safe to run again |
+| `Script-Migration-User-Primary-Key.sql` | Adds the primary key `user_pkey` on `"user".id`; stops without a change when an id is shared or missing. Safe to run again |
 | `Script-Delete_All-Database.sql` | Deletes every row of the three tables |
 
 ## Tests
