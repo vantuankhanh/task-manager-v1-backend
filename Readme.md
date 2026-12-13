@@ -6,7 +6,7 @@
 npm install
 ```
 
-The project is managed with pnpm (`pnpm-lock.yaml`); on the server use `pnpm install --frozen-lockfile`. The VTK IAM SDK `@vtk-iam/node` is not on a registry: it is installed from `vendor/vtk-iam-node-0.7.0.tgz` in this repository.
+The project is managed with pnpm (`pnpm-lock.yaml`); on the server use `pnpm install --frozen-lockfile`. The VTK IAM SDK `@vtk-iam/node` is not on a registry: it is installed from `vendor/vtk-iam-node-0.8.0.tgz` in this repository.
 
 ## Run project
 
@@ -26,7 +26,7 @@ Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
 
 ## Sign-in
 
-Users sign in at VTK IAM. The SDK serves `GET /api/auth/login`, `GET /api/auth/callback`, `POST /api/auth/refresh`, `POST /api/auth/logout` and `POST /api/auth/backchannel-logout`, keeps the tokens in httpOnly cookies and answers CORS for `FRONTEND_BASE_URL` only. `GET /api/me` answers the signed-in user. After sign-out the browser lands on `FRONTEND_BASE_URL` + `/auth/login`, which must be registered at the IAM as a post-logout redirect URI. A sign-in that fails on the callback is sent to `FRONTEND_BASE_URL` + `/auth/access?reason=access_denied` (no role in the application) or `?reason=sign_in_failed` (anything else). Requests under `/api/auth/` are logged without their query string. Needs Node.js 22.12 or later. The server refuses to start when one of the variables above is missing, and names it.
+Users sign in at VTK IAM. The SDK serves `GET /api/auth/login`, `GET /api/auth/callback`, `POST /api/auth/refresh`, `POST /api/auth/logout`, `POST /api/auth/backchannel-logout`, and `GET /api/auth/notices` with `POST /api/auth/notices/acceptances` (the personal data notices waiting for an answer, passed on to the IAM; ADR-021 of VTK IAM), keeps the tokens in httpOnly cookies and answers CORS for `FRONTEND_BASE_URL` only. `GET /api/me` answers the signed-in user. After sign-out the browser lands on `FRONTEND_BASE_URL` + `/auth/login`, which must be registered at the IAM as a post-logout redirect URI. A sign-in that fails on the callback is sent to `FRONTEND_BASE_URL` + `/auth/access?reason=access_denied` (no role in the application) or `?reason=sign_in_failed` (anything else). Requests under `/api/auth/` are logged without their query string. Needs Node.js 22.12 or later. The server refuses to start when one of the variables above is missing, and names it.
 
 `POST /api/iam/account-deleted` receives the signed notices of VTK IAM: a deleted account, and since SDK 0.7.0 a person who withdrew the consent to the personal data notice of this application (ADR-020 of VTK IAM). Both anonymize the user the same way; see [docs/IAM-MIGRATION.md](docs/IAM-MIGRATION.md), "Personal data notice". The notice itself is the page `/privacy` of the frontend.
 
