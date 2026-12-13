@@ -229,7 +229,7 @@ const allRouter = require("../src/routes/routes");
 const signingKeys = crypto.generateKeyPairSync("rsa", {modulusLength: 2048});
 const otherSigningKeys = crypto.generateKeyPairSync("rsa", {modulusLength: 2048});
 
-// A fake IAM on a free local port: discovery, userinfo, revocation. Enough for the routes of the SDK to answer
+// A fake IAM on a free local port: discovery, userinfo, revocation, notices. Enough for the routes of the SDK to answer
 const fakeIam = {
   server: null,
   issuer: "",
@@ -238,6 +238,13 @@ const fakeIam = {
   // The nonce of the sign-in in progress, which the ID token of the next code grant carries
   expectedNonce: "",
   tokenStatus: 200,
+  // What GET /api/v1/notices answers, as the IAM writes it (ADR-021 of VTK IAM).
+  notices: {
+    iam: {status: "current", version: "2026-10-01", url: "https://auth.example.test/privacy"},
+    application: {status: "update_pending", version: "2026-12-10", url: "https://taskmanagerv1.example.test/privacy", has_sensitive_data: false},
+  },
+  // The acceptances that reached the IAM, with the person the access token belongs to (ADR-021 of VTK IAM).
+  noticeAcceptances: [],
   profileBySubject: {
     [IMPORTED_SUBJECT]: {name: "Lê Minh", email: "minh@example.com", email_verified: false},
     [NEW_SUBJECT]: {name: `Tom & Jerry's <friend>`, email: "new.user@example.com", email_verified: true},
@@ -247,8 +254,18 @@ const fakeIam = {
     this.userinfoStatus = 200;
     this.expectedNonce = "";
     this.tokenStatus = 200;
+    this.noticeAcceptances = [];
   },
-  answer(request) {
+  // The notice routes of the IAM take only a genuine access token (ADR-021 of VTK IAM).
+  subjectOf(request) {
+    try {
+      const accessToken = (request.headers.authorization || "").replace(/^Bearer /, "");
+      return jwt.verify(accessToken, signingKeys.publicKey, {algorithms: ["RS256"]}).sub;
+    } catch {
+      return undefined;
+    }
+  },
+  answer(request, bodyText) {
     const requestPath = new URL(request.url, this.issuer).pathname;
     if (requestPath === "/.well-known/openid-configuration") {
       return {
@@ -306,14 +323,35 @@ const fakeIam = {
         },
       };
     }
+    if (requestPath === "/api/v1/notices" && request.method === "GET") {
+      return this.subjectOf(request) ? {status: 200, body: this.notices} : {status: 401, body: {error: "invalid_token"}};
+    }
+    if (requestPath === "/api/v1/notices/acceptances" && request.method === "POST") {
+      const subject = this.subjectOf(request);
+      if (!subject) {
+        return {status: 401, body: {error: "invalid_token"}};
+      }
+      const body = JSON.parse(bodyText);
+      // A version that is no longer the current one is refused (ADR-021 of VTK IAM).
+      if (this.notices[body.notice].version !== body.version) {
+        return {status: 409, body: {error: "version_changed"}};
+      }
+      this.noticeAcceptances.push({subject, body});
+      return {status: 204};
+    }
     return {status: 404, body: {error: "not_found"}};
   },
   async start() {
     this.server = http.createServer((request, response) => {
-      const {status, body} = this.answer(request);
-      response.statusCode = status;
-      response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(body));
+      let bodyText = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => (bodyText += chunk));
+      request.on("end", () => {
+        const {status, body} = this.answer(request, bodyText);
+        response.statusCode = status;
+        response.setHeader("Content-Type", "application/json");
+        response.end(JSON.stringify(body));
+      });
     });
     await new Promise((resolve) => this.server.listen(0, "127.0.0.1", resolve));
     this.issuer = `http://127.0.0.1:${this.server.address().port}`;
@@ -1025,6 +1063,56 @@ describe("iam mode: sign-in routes of the SDK", () => {
         assert.equal(response.headers["access-control-allow-origin"], undefined);
       }
     }
+  });
+});
+
+// ADR-021 of VTK IAM: the SDK routes pass the pending notices and the acceptances on to the IAM.
+describe("iam mode: the personal data notices", () => {
+  const sessionCookie = () => `access_token=${signAccessToken(MEMBER_SUBJECT, ["member"])}`;
+  const getNotices = (cookie) => iamApp.inject({method: "GET", url: "/api/auth/notices", headers: cookie ? {cookie} : {}});
+  const postAcceptance = (body, cookie, origin = FRONTEND_ORIGIN) =>
+    iamApp.inject({
+      method: "POST",
+      url: "/api/auth/notices/acceptances",
+      headers: {"content-type": "application/json", origin, ...(cookie ? {cookie} : {})},
+      payload: JSON.stringify(body),
+    });
+  const currentAcceptance = () => ({notice: "application", version: fakeIam.notices.application.version});
+
+  it("passes the answer of the IAM on to a signed-in person", async () => {
+    const response = await getNotices(sessionCookie());
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), fakeIam.notices);
+  });
+
+  it("answers 401 without any session cookie", async () => {
+    const readResponse = await getNotices(undefined);
+    assert.equal(readResponse.statusCode, 401);
+    assert.deepEqual(readResponse.json(), {error: "session_ended"});
+    const acceptanceResponse = await postAcceptance(currentAcceptance(), undefined);
+    assert.equal(acceptanceResponse.statusCode, 401);
+    assert.deepEqual(acceptanceResponse.json(), {error: "session_ended"});
+    assert.equal(fakeIam.noticeAcceptances.length, 0);
+  });
+
+  it("records an acceptance sent as JSON from the frontend", async () => {
+    const response = await postAcceptance(currentAcceptance(), sessionCookie());
+    assert.equal(response.statusCode, 204);
+    assert.deepEqual(fakeIam.noticeAcceptances, [{subject: MEMBER_SUBJECT, body: currentAcceptance()}]);
+  });
+
+  it("refuses an acceptance from a foreign origin", async () => {
+    const response = await postAcceptance(currentAcceptance(), sessionCookie(), FOREIGN_ORIGIN);
+    assert.equal(response.statusCode, 403);
+    assert.deepEqual(response.json(), {error: "cross_origin"});
+    assert.equal(fakeIam.noticeAcceptances.length, 0);
+  });
+
+  it("passes on the refusal of a version that changed", async () => {
+    const response = await postAcceptance({notice: "application", version: "2026-01-01"}, sessionCookie());
+    assert.equal(response.statusCode, 409);
+    assert.deepEqual(response.json(), {error: "version_changed"});
+    assert.equal(fakeIam.noticeAcceptances.length, 0);
   });
 });
 
