@@ -20,9 +20,9 @@ const PathForLog = (req) => {
   return typeof routePattern === "string" && routePattern !== "" ? routePattern : UrlForLog(req.url);
 };
 
-// Serializers for the pino logger of Fastify. req has the same fields as the default of Fastify
-// ("incoming request" and error log lines), only the url goes through PathForLog. The request object of Fastify 4
-// already knows its route when the "incoming request" line is written
+// Serializers for the pino logger of Fastify. req has the fields of the default of Fastify ("incoming request" and
+// error log lines), except that the url goes through PathForLog and that hostname, without the port, stands where
+// Fastify 5 writes host. The request object already knows its route when the "incoming request" line is written
 const RequestLogSerializers = {
   req: (req) => {
     return {

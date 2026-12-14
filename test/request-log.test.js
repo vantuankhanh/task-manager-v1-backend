@@ -46,7 +46,7 @@ describe("request log", () => {
         done();
       },
     });
-    const app = require("fastify")({logger: pino({serializers: RequestLogSerializers}, logStream)});
+    const app = require("fastify")({loggerInstance: pino({serializers: RequestLogSerializers}, logStream)});
     app.get("/api/auth/callback", async () => {
       throw new Error("failed on purpose, to get an error line with the request in it");
     });
@@ -83,7 +83,7 @@ describe("request log", () => {
         done();
       },
     });
-    const app = require("fastify")({logger: pino({serializers: RequestLogSerializers}, logStream)});
+    const app = require("fastify")({loggerInstance: pino({serializers: RequestLogSerializers}, logStream)});
     // The same prefix as src/server.js, because the pattern in the log must carry it
     app.register(
       async (prefixedApp) => {
@@ -117,7 +117,7 @@ describe("request log", () => {
         done();
       },
     });
-    const app = require("fastify")({logger: pino({serializers: RequestLogSerializers}, logStream)});
+    const app = require("fastify")({loggerInstance: pino({serializers: RequestLogSerializers}, logStream)});
     await app.ready();
 
     const missingResponse = await app.inject({method: "GET", url: "/api/auth/unknown?code=one-time-code"});

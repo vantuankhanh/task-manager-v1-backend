@@ -33,7 +33,7 @@ const stream = pretty({
 const app = require("fastify")({
   serverFactory,
   // The req serializer keeps the query string of /api/auth/ requests (one-time code, state) out of the log
-  logger: pino({serializers: RequestLogSerializers}, stream),
+  loggerInstance: pino({serializers: RequestLogSerializers}, stream),
 });
 
 // CORS of the SDK for the frontend host only, the sign-in routes at /api/auth and the hook that checks the
