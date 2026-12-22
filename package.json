@@ -21,7 +21,7 @@
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/swagger": "^9.10.0",
     "@fastify/swagger-ui": "^6.1.5",
-    "@vtk-iam/node": "file:vendor/vtk-iam-node-0.8.0.tgz",
+    "@vtk-iam/node": "file:vendor/vtk-iam-node-0.9.0.tgz",
     "dotenv": "^16.4.5",
     "escape-html": "^1.0.3",
     "fastify": "^5.12.9",
