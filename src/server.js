@@ -3,7 +3,6 @@ require("dotenv").config();
 const http = require("http");
 const rateLimit = require("@fastify/rate-limit");
 const pino = require("pino");
-const pretty = require("pino-pretty");
 const path = require("path");
 const fastifySwagger = require("@fastify/swagger");
 const fastifySwaggerUi = require("@fastify/swagger-ui");
@@ -11,6 +10,7 @@ const allRouter = require("./routes/routes");
 const {GetAuthConfig} = require("./utils/authConfig");
 const {RegisterIam} = require("./middlewares/iamAuthenticate");
 const {RequestLogSerializers} = require("./loggers/requestLog");
+const {CreateRequestLogStream} = require("./loggers/requestLogStream");
 
 // The sign-in settings, read once here. Throws (and the server does not start) when a variable is missing
 const authConfig = GetAuthConfig();
@@ -25,11 +25,7 @@ const serverFactory = (handler, opts) => {
 };
 
 // Config Pino-Pretty Logger
-const stream = pretty({
-  colorize: true,
-  translateTime: "SYS:yyyy-mm-dd HH:MM:ss",
-  ignore: "pid,reqId,responseTime,req.remotePort,req.remoteAddress",
-});
+const stream = CreateRequestLogStream();
 const app = require("fastify")({
   serverFactory,
   // The req serializer keeps the query string of /api/auth/ requests (one-time code, state) out of the log
